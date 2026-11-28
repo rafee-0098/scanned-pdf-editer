@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="hi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Scan Editor + Calculator</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:14px system-ui,sans-serif;background:#d1d5db}
+#bar{position:sticky;top:0;z-index:50;background:#111827;color:#fff;padding:8px 10px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+#bar button,#bar label.btn{background:#374151;color:#fff;border:0;padding:7px 10px;border-radius:6px;cursor:pointer;font-size:13px}
+#bar button.on{background:#2563eb}
+#bar button.add.on{background:#16a34a}
+#bar button.sub.on{background:#dc2626}
+#res{display:flex;gap:14px;flex-wrap:wrap;width:100%;font-size:12px;color:#9ca3af}
+#res b{display:block;font-size:17px;color:#34d399}
+#res .t b{color:#fbbf24;font-size:20px}
+#st{font-size:12px;color:#9ca3af}
+#pages{padding:10px;display:flex;flex-direction:column;align-items:center;gap:14px;overflow:auto}
+.pg{position:relative;background:#fff;box-shadow:0 2px 10px #0006;flex:none;user-select:none}
+.pg img{display:block;width:100%;height:100%;pointer-events:none}
+.pg .sa{position:absolute;right:6px;top:-0px;transform:translateY(-100%);font-size:11px;background:#e5e7eb;border:0;padding:3px 8px;border-radius:4px;cursor:pointer}
+.w{position:absolute;color:transparent;white-space:nowrap;line-height:1;overflow:visible;cursor:pointer;font-family:Arial,sans-serif}
+.w.n{outline:1px dotted rgba(37,99,235,.55)}
+.w.ed{}
+.w.p{box-shadow:inset 0 0 0 999px rgba(34,197,94,.4)}
+.w.m{box-shadow:inset 0 0 0 999px rgba(239,68,68,.4)}
+.w[contenteditable=true]{cursor:text;outline:none;user-select:text;z-index:5}
+#box{position:fixed;border:2px dashed #2563eb;background:#2563eb22;z-index:60;pointer-events:none}
+#sideBtns{position:fixed;right:18px;top:120px;z-index:55;display:flex;flex-direction:column;gap:12px}
+#sideBtns button{background:#374151;color:#fff;border:0;padding:10px 14px;border-radius:6px;cursor:pointer;font-size:13px;box-shadow:0 2px 8px #0005}
+#sideBtns button.add.on{background:#16a34a}
+#sideBtns button.sub.on{background:#dc2626}
+</style></head><body>
+<div id="bar">
+ <label class="btn">📂 Upload (PDF / Images)<input id="f" type="file" accept=".pdf,image/*" multiple hidden></label>
+ <button class="add on" id="bAdd">＋ Add</button>
+ <button class="sub" id="bSub">− Subtract</button>
+ <button id="bBox">▭ Column/Box select</button>
+ <button id="bMan">✚ Number miss hua? Region draw</button>
+ <button id="bClr">✕ Clear</button>
+ <button id="bUn">↶ Undo</button><button id="bRe">↷ Redo</button>
+ <button id="bPut" style="background:#b45309">⇦ Total yahan daalo</button>
+ <button id="bZi">🔍+</button><button id="bZo">🔍−</button>
+ <button id="bDl" style="background:#7c3aed">⬇ Download PDF</button>
+ <span id="st">File upload karo</span>
+ <div id="res">
+  <div class="t">TOTAL (Add − Sub)<b id="rT">0</b></div>
+  <div>Add sum<b id="rA">0</b></div>
+  <div>Subtract sum<b id="rS">0</b></div>
+  <div>Count<b id="rC">0</b></div>
+  <div>Average<b id="rV">0</b></div>
+ </div>
+</div>
+<div id="sideBtns">
+ <button class="add on" id="sAdd">＋ Add</button>
+ <button class="sub" id="sSub">− Subtract</button>
+ <button id="sPut" style="background:#b45309">⇦ Total yahan daalo</button>
+</div>
+<div id="pages"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const sel=new Map();            // element -> +1 / -1
+let sign=1,boxMode=false,zoom=1,worker=null,pageNo=0,docText='',tot=0,cur=null;const hist=[],redo=[];
+const fmt=n=>(+n).toLocaleString('en-IN',{maximumFractionDigits:2});
+
+function parseNum(t){
+  let s=t.replace(/[₹$,\s]|Rs\.?/gi,'');
+  if(/\d-\d/.test(s))return null;
+  if(/\d/.test(s))s=s.replace(/[Oo]/g,'0').replace(/[lI|]/g,'1');
+  const neg=/^\(.*\)$/.test(s)||s[0]==='-';
+  s=s.replace(/[()\-]/g,'');
+  if(!/^\d+(\.\d+)?$/.test(s))return null;
+  return neg?-parseFloat(s):parseFloat(s);
+}
+function recalc(){
+  let a=0,b=0,c=0;
+  sel.forEach((sg,el)=>{const v=parseNum(el.textContent);if(v===null)return;c++;sg>0?a+=v:b+=v;});
+  $('rA').textContent=fmt(a);$('rS').textContent=fmt(b);$('rT').textContent=fmt(a-b);tot=a-b;
+  $('rC').textContent=c;$('rV').textContent=c?fmt((a+b)/c):0;
+}
+function mark(el,sg){
+  el.classList.remove('p','m');
+  if(sg){sel.set(el,sg);el.classList.add(sg>0?'p':'m');}else sel.delete(el);
+}
+function toggle(el){
+  const cur=sel.get(el);
+  mark(el,cur===sign?0:sign);
+  recalc();
+}
+function setMode(s){sign=s;$('bAdd').classList.toggle('on',s>0);$('bSub').classList.toggle('on',s<0);$('sAdd').classList.toggle('on',s>0);$('sSub').classList.toggle('on',s<0);}
+$('bAdd').onclick=()=>setMode(1);
+$('bSub').onclick=()=>setMode(-1);
+$('sAdd').onclick=()=>setMode(1);
+$('sSub').onclick=()=>setMode(-1);
+function setBox(m){boxMode=boxMode===m?false:m;$('bBox').classList.toggle('on',boxMode==='sel');$('bMan').classList.toggle('on',boxMode==='reg');
+  document.querySelectorAll('.pg').forEach(p=>p.style.touchAction=boxMode?'none':'');}
+$('bBox').onclick=()=>setBox('sel');$('bMan').onclick=()=>setBox('reg');
+$('bClr').onclick=()=>{[...sel.keys()].forEach(el=>mark(el,0));recalc();};
+function setZoom(z){zoom=Math.max(.3,Math.min(3,z));$('pages').style.zoom=zoom;}
+$('bZi').onclick=()=>setZoom(zoom+.2);$('bZo').onclick=()=>setZoom(zoom-.2);
+setZoom(.6);
+
+function sampleColors(c,bb){
+  const ctx=c.getContext('2d'),P=4;
+  const x=Math.max(0,bb.x0-P),y=Math.max(0,bb.y0-P),w=Math.min(c.width,bb.x1+P)-x,h=Math.min(c.height,bb.y1+P)-y;
+  const d=ctx.getImageData(x,y,w,h).data,cnt={};let best=null,bn=0;
+  for(let j=0;j<h;j++)for(let i=0;i<w;i++){
+    const X=x+i,Y=y+j;
+    if(X>=bb.x0&&X<bb.x1&&Y>=bb.y0&&Y<bb.y1)continue;
+    const k=(j*w+i)*4,r=d[k],g=d[k+1],b=d[k+2],key=(r>>4)+','+(g>>4)+','+(b>>4);
+    const o=cnt[key]||(cnt[key]={n:0,r:0,g:0,b:0});o.n++;o.r+=r;o.g+=g;o.b+=b;
+    if(o.n>bn){bn=o.n;best=o;}
+  }
+  const bg=best?[best.r/best.n,best.g/best.n,best.b/best.n].map(Math.round):[255,255,255];
+  const d2=ctx.getImageData(bb.x0,bb.y0,bb.x1-bb.x0,bb.y1-bb.y0).data,arr=[];
+  for(let k=0;k<d2.length;k+=4)arr.push([Math.abs(d2[k]-bg[0])+Math.abs(d2[k+1]-bg[1])+Math.abs(d2[k+2]-bg[2]),d2[k],d2[k+1],d2[k+2]]);
+  arr.sort((a,b)=>b[0]-a[0]);
+  const n=Math.max(1,Math.floor(arr.length*.05)),t=[0,0,0];
+  for(let i=0;i<n;i++){t[0]+=arr[i][1];t[1]+=arr[i][2];t[2]+=arr[i][3];}
+  return{bg:'rgb('+bg+')',tc:'rgb('+t.map(v=>Math.round(v/n))+')'};
+}
+function measureWord(c,bb,bg,txt,num){
+  const X=bb.x0-1,Y=bb.y0-1,W=bb.x1-bb.x0+2,H=bb.y1-bb.y0+2;
+  const d=c.getContext('2d').getImageData(Math.max(0,X),Math.max(0,Y),W,H).data,B=bg.match(/\d+/g).map(Number),dist=[];let mx=0;
+  for(let k=0;k<d.length;k+=4){const v=Math.abs(d[k]-B[0])+Math.abs(d[k+1]-B[1])+Math.abs(d[k+2]-B[2]);dist.push(v);if(v>mx)mx=v;}
+  const th=Math.max(60,mx*.4);let x0=1e9,x1=-1,y0=1e9,y1=-1;
+  for(let j=0;j<H;j++)for(let i=0;i<W;i++)if(dist[j*W+i]>th){if(i<x0)x0=i;if(i>x1)x1=i;if(j<y0)y0=j;if(j>y1)y1=j;}
+  if(x1<0){x0=1;x1=W-2;y0=1;y1=H-2;}
+  const iw=x1-x0+1,ih=y1-y0+1,m=document.createElement('canvas').getContext('2d');
+  m.font='100px Arial';const fw=100*iw/(m.measureText(txt).width||1),fh=ih/.716;
+  const fs=Math.abs(fw/fh-1)<.3?fw:fh;
+  return{fs,base:Y+y0+.716*fs,ax:num?X+x1+1:X+x0,ix0:X+x0,ix1:X+x1+1,iy0:Y+y0,iy1:Y+y1+1};
+}
+function prep(el){
+  if(el._col)return;
+  el._col=sampleColors(el._c,el._bb);el._m=measureWord(el._c,el._bb,el._col.bg,el._o,el._num);
+  const m=el._m,S=el._S,f=m.fs/S,L=f*1.2;
+  Object.assign(el.style,{fontSize:f+'px',lineHeight:L+'px',height:L+'px',top:(m.base/S-.9465*f)+'px',minWidth:(m.ix1-m.ix0)/S+'px'});
+  if(el._num)el.style.right=(el._c.width-m.ax)/S+'px';else el.style.left=m.ax/S+'px';
+}
+function setT(el,t){
+  prep(el);el.textContent=t;el._last=t;el.classList.add('ed');
+  el.style.background=el._col.bg;el.style.color=el._col.tc;recalc();
+}
+function commit(el){
+  if(el.textContent!==el._last){hist.push({el,o:el._last,n:el.textContent});redo.length=0;}
+  el._last=el.textContent;
+}
+function undo(){const h=hist.pop();if(!h)return;redo.push(h);setT(h.el,h.o);}
+function redoF(){const h=redo.pop();if(!h)return;hist.push(h);setT(h.el,h.n);}
+$('bUn').onclick=undo;$('bRe').onclick=redoF;
+document.addEventListener('keydown',e=>{
+  if((e.ctrlKey||e.metaKey)&&!e.shiftKey&&e.key==='z'&&!(document.activeElement&&document.activeElement.isContentEditable)){e.preventDefault();undo();}
+});
+function putTotal(){
+  if(!cur){$('st').textContent='Pehle jis cell mein Total likhna hai us par double-tap karo';return;}
+  const old=cur.textContent;setT(cur,tot.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2}));
+  hist.push({el:cur,o:old,n:cur.textContent});redo.length=0;cur.blur();
+}
+$('bPut').onmousedown=e=>e.preventDefault();
+$('bPut').onclick=putTotal;
+$('sPut').onmousedown=e=>e.preventDefault();
+$('sPut').onclick=putTotal;
+function addWord(pg,w,S,c){
+  const bb={x0:Math.max(0,Math.floor(w.bbox.x0)),y0:Math.max(0,Math.floor(w.bbox.y0)),x1:Math.min(c.width,Math.ceil(w.bbox.x1)),y1:Math.min(c.height,Math.ceil(w.bbox.y1))};
+  const bw=bb.x1-bb.x0,bh=bb.y1-bb.y0;if(bw<2||bh<2)return;
+  const num=parseNum(w.text)!==null,fs=bh*.85;
+  const el=document.createElement('span');el.className='w';el.textContent=w.text;
+  Object.assign(el,{_o:w.text,_last:w.text,_bb:bb,_num:num,_c:c,_S:S});
+  Object.assign(el.style,{top:bb.y0/S+'px',minWidth:bw/S+'px',height:bh/S+'px',lineHeight:bh/S+'px',fontSize:fs/S+'px'});
+  if(num){el.style.right=(c.width-bb.x1)/S+'px';el.style.textAlign='right';el.classList.add('n');}else el.style.left=bb.x0/S+'px';
+  el.onclick=()=>{if(el.isContentEditable)return;if(el.classList.contains('n'))toggle(el);};
+  el.ondblclick=()=>{
+    prep(el);cur=el;el._last=el.textContent;
+    el.style.background=el._col.bg;el.style.color=el._col.tc;el.classList.add('ed');
+    el.contentEditable=true;el.focus();
+    const r=document.createRange();r.selectNodeContents(el);const s=getSelection();s.removeAllRanges();s.addRange(r);
+  };
+  el.oninput=()=>{
+    const isN=parseNum(el.textContent)!==null;el.classList.toggle('n',isN);
+    if(!isN&&sel.has(el))mark(el,0);
+    recalc();
+  };
+  el.onblur=()=>{el.contentEditable=false;commit(el);};
+  el.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();el.blur();}};
+  pg.appendChild(el);
+}
+function isBank(){
+  const n=(docText.match(/\d[\d,]*\.\d{2}\s*(Cr|Dr)\b/gi)||[]).length,u=(docText.match(/\b(UPI|IMPS|NEFT|RTGS)[A-Z]*\/\d{6,}/gi)||[]).length;
+  return n>=3||u>=2||/statement of account|account statement|passbook/i.test(docText);
+}
+async function download(){
+  const pgs=[...document.querySelectorAll('.pg')];if(!pgs.length)return;
+  $('st').textContent='PDF ban rahi hai…';
+  const {jsPDF}=window.jspdf;let pdf=null;
+  for(const pg of pgs){
+    const c=pg._c,o=document.createElement('canvas');o.width=c.width;o.height=c.height;
+    const x=o.getContext('2d');x.drawImage(c,0,0);
+    pg.querySelectorAll('.w').forEach(el=>{
+      const t=el.textContent;if(t===el._o)return;
+      prep(el);const col=el._col,m=el._m,b=el._bb;
+      const rx0=Math.min(b.x0,m.ix0)-1,ry0=Math.min(b.y0,m.iy0)-1,rx1=Math.max(b.x1,m.ix1)+1,ry1=Math.max(b.y1,m.iy1)+1;
+      x.fillStyle=col.bg;x.fillRect(rx0,ry0,rx1-rx0,ry1-ry0);
+      x.fillStyle=col.tc;x.font=m.fs+'px Arial';x.textBaseline='alphabetic';
+      x.textAlign=el._num?'right':'left';
+      x.fillText(t,m.ax,m.base);
+    });
+    const f=[o.width,o.height],ori=o.width>o.height?'l':'p';
+    if(!pdf)pdf=new jsPDF({orientation:ori,unit:'px',format:f,hotfixes:['px_scaling']});else pdf.addPage(f,ori);
+    pdf.addImage(o.toDataURL('image/jpeg',.92),'JPEG',0,0,o.width,o.height);
+    await new Promise(r=>setTimeout(r));
+  }
+  pdf.save('edited-document.pdf');
+  $('st').textContent='Download ho gaya ✔';
+}
+$('bDl').onclick=download;
+
+async function manual(pg,r){
+  const pr=pg.getBoundingClientRect(),c=pg._c,k=pr.width/c.width,cl=(v,m)=>Math.max(0,Math.min(m,v));
+  const x0=cl((r.left-pr.left)/k,c.width),x1=cl((r.right-pr.left)/k,c.width),y0=cl((r.top-pr.top)/k,c.height),y1=cl((r.bottom-pr.top)/k,c.height);
+  if(x1-x0<4||y1-y0<4)return;
+  $('st').textContent='Region scan ho raha hai…';
+  const u=Math.max(2,90/(y1-y0)),t=document.createElement('canvas'),P=20;
+  t.width=(x1-x0)*u+2*P;t.height=(y1-y0)*u+2*P;const q=t.getContext('2d');
+  q.fillStyle='#fff';q.fillRect(0,0,t.width,t.height);q.filter='grayscale(1) contrast(1.8)';
+  q.drawImage(c,x0,y0,x1-x0,y1-y0,P,P,(x1-x0)*u,(y1-y0)*u);
+  await worker.setParameters({tessedit_pageseg_mode:'7'});
+  const {data}=await worker.recognize(t);
+  await worker.setParameters({tessedit_pageseg_mode:'11'});
+  let txt=data.text.trim().replace(/\s+/g,' ');
+  if(!txt)txt=prompt('Scan se value nahi mili, khud likho:')||'';
+  if(!txt){$('st').textContent='Ready';return;}
+  addWord(pg,{text:txt,bbox:{x0,y0,x1,y1}},pg._S,c);
+  $('st').textContent='Number add ho gaya ✔ (tap = select)';
+}
+function boxSelect(pg){
+  let sx,sy,bx=null;
+  pg.addEventListener('pointerdown',e=>{
+    if(!boxMode)return;
+    sx=e.clientX;sy=e.clientY;pg.setPointerCapture(e.pointerId);
+    bx=document.createElement('div');bx.id='box';document.body.appendChild(bx);
+  });
+  pg.addEventListener('pointermove',e=>{
+    if(!bx)return;
+    Object.assign(bx.style,{left:Math.min(sx,e.clientX)+'px',top:Math.min(sy,e.clientY)+'px',
+      width:Math.abs(e.clientX-sx)+'px',height:Math.abs(e.clientY-sy)+'px'});
+  });
+  pg.addEventListener('pointerup',e=>{
+    if(!bx)return;
+    const r=bx.getBoundingClientRect();bx.remove();bx=null;
+    if(r.width<6&&r.height<6)return;
+    if(boxMode==='reg'){manual(pg,r);return;}
+    pg.querySelectorAll('.w.n').forEach(el=>{
+      const q=el.getBoundingClientRect();
+      if(q.right>r.left&&q.left<r.right&&q.bottom>r.top&&q.top<r.bottom)mark(el,sign);
+    });
+    recalc();
+  });
+}
+
+async function addPage(canvas,S=2){
+  pageNo++;
+  const pg=document.createElement('div');pg.className='pg';
+  pg.style.width=canvas.width/S+'px';pg.style.height=canvas.height/S+'px';
+  const img=new Image();img.src=canvas.toDataURL('image/jpeg',.85);pg.appendChild(img);
+  const sa=document.createElement('button');sa.className='sa';sa.textContent='Page '+pageNo+' ▸ sab numbers select';
+  sa.onclick=()=>{pg.querySelectorAll('.w.n').forEach(el=>mark(el,sign));recalc();};
+  pg._c=canvas;pg._S=S;pg.appendChild(sa);$('pages').appendChild(pg);boxSelect(pg);
+  $('st').textContent='OCR page '+pageNo+'…';
+  const pre=document.createElement('canvas');pre.width=canvas.width;pre.height=canvas.height;
+  const px=pre.getContext('2d');px.filter='grayscale(1) contrast(1.7)';px.drawImage(canvas,0,0);
+  const {data}=await worker.recognize(pre);docText+=' '+data.text;
+  data.words.filter(w=>w.text.trim()).forEach(w=>addWord(pg,w,S,canvas));
+}
+
+async function handle(files){
+  $('st').textContent='OCR engine load ho raha hai (internet chahiye, pehli baar)…';
+  if(!worker){worker=await Tesseract.createWorker('eng');
+    await worker.setParameters({tessedit_pageseg_mode:'11',preserve_interword_spaces:'1'});}
+  for(const f of files){
+    if(f.type==='application/pdf'||/\.pdf$/i.test(f.name)){
+      if(!pdfjsLib.GlobalWorkerOptions.workerSrc){
+        const t=await (await fetch('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js')).blob();
+        pdfjsLib.GlobalWorkerOptions.workerSrc=URL.createObjectURL(t);
+      }
+      const pdf=await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise,S=3;
+      for(let i=1;i<=pdf.numPages;i++){
+        const p=await pdf.getPage(i),vp=p.getViewport({scale:S}),c=document.createElement('canvas');
+        c.width=vp.width;c.height=vp.height;
+        await p.render({canvasContext:c.getContext('2d'),viewport:vp}).promise;
+        await addPage(c,S);
+      }
+    }else{
+      const bm=await createImageBitmap(f),S=Math.max(1,3200/Math.max(bm.width,bm.height)),c=document.createElement('canvas');
+      c.width=bm.width*S;c.height=bm.height*S;c.getContext('2d').drawImage(bm,0,0,c.width,c.height);
+      await addPage(c,S);
+    }
+  }
+  $('st').textContent='Ready ✔  Tap = select · Double-tap = edit · Miss hua number: ✚ Region draw';
+}
+$('f').onchange=e=>handle([...e.target.files]).catch(err=>{$('st').textContent='Error: '+err.message;});
+</script>
+</body></html>
